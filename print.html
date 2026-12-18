@@ -1,0 +1,771 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex">
+<!-- 🔐 این صفحه فقط «متن‌های فاکتور» را از لینک می‌گیرد و روی canvas می‌کشد؛ هیچ HTML یا اسکریپتی از لینک اجرا نمی‌شود -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data: https:; font-src 'self';">
+<title>چاپ فاکتور</title>
+<style>
+  @font-face { font-family: 'Vazirmatn'; font-style: normal; font-weight: 400; font-display: swap; src: url('font/Vazirmatn-Regular.woff2') format('woff2'), url('Font/Vazirmatn-Regular.woff2') format('woff2'); }
+  @font-face { font-family: 'Vazirmatn'; font-style: normal; font-weight: 700; font-display: swap; src: url('font/Vazirmatn-Bold.woff2') format('woff2'), url('Font/Vazirmatn-Bold.woff2') format('woff2'); }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: Vazirmatn, Tahoma, Arial, sans-serif; background: #525659; color: #fff; min-height: 100vh; }
+  #bar { position: fixed; top: 0; left: 0; right: 0; height: 56px; background: #0f172a; display: none; align-items: center; justify-content: center; gap: 10px; padding: 0 12px; z-index: 10; box-shadow: 0 4px 10px rgba(0,0,0,.35); }
+  #bar button { background: #10b981; color: #fff; border: 0; border-radius: 10px; padding: 11px 18px; font-weight: bold; font-size: 15px; font-family: inherit; }
+  #bar button.alt { background: #475569; }
+  #wrap { padding: 70px 10px 20px; display: none; justify-content: center; }
+  #pages { width: 100%; max-width: 560px; display: flex; flex-direction: column; gap: 14px; }
+  .pg { background: #fff; box-shadow: 0 4px 18px rgba(0,0,0,.45); }
+  .pg img { display: block; width: 100%; height: auto; }
+  #msg { position: fixed; inset: 56px 0 0 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 24px; line-height: 2; font-size: 15px; }
+  #hint { position: fixed; bottom: 0; left: 0; right: 0; background: #0f172a; color: #fbbf24; text-align: center; padding: 12px; font-size: 14px; display: none; z-index: 11; }
+  @page { size: auto; margin: 0; }
+  @media print {
+    html, body { background: #fff !important; margin: 0 !important; padding: 0 !important; }
+    body.single, body.single html { height: 100% !important; min-height: 0 !important; overflow: hidden !important; }
+    body.multi { height: auto !important; min-height: 0 !important; overflow: visible !important; }
+    #bar, #msg, #hint { display: none !important; }
+    #wrap { display: block !important; padding: 0 !important; width: 100vw; }
+    #pages { display: block; max-width: none; width: 100vw; gap: 0; }
+    .pg { width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; box-shadow: none; background: #fff; overflow: hidden; break-inside: avoid; page-break-inside: avoid; break-after: page; page-break-after: always; }
+    .pg:last-child { break-after: auto; page-break-after: auto; }
+    .pg img { width: auto; height: auto; max-width: 100vw; max-height: 100vh; object-fit: contain; }
+  }
+</style>
+</head>
+<body>
+<div id="bar">
+  <button id="btn-print" type="button">🖨️ پرینت / ذخیره PDF</button>
+  <button id="btn-close" type="button" class="alt">بستن</button>
+</div>
+<div id="msg">⏳ در حال آماده‌سازی فاکتور...</div>
+<div id="wrap"><div id="pages"></div></div>
+<div id="hint">می‌توانید این تب را ببندید و به برنامه برگردید.</div>
+
+<script>
+(function () {
+  var msg = document.getElementById('msg');
+  function fail(text) { msg.style.display = 'flex'; msg.textContent = text; }
+
+  var _lastCode = 'Factor'; // کد زیر QR؛ از داخل لینک پر می‌شود
+
+  // ─────────── کد رسم فاکتور (عیناً از استودیوی چاپ برنامه؛ یک منبع واحد) ───────────
+  function roundRect(ctx, x, y, w, h, r, fill, stroke, strokeColor, lineWidth) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) {
+      ctx.strokeStyle = strokeColor || '#333';
+      ctx.lineWidth = lineWidth || 2;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawWrappedRTL(ctx, text, xRight, yStart, maxWidth, lineHeight, maxLines) {
+    var words = String(text || '').replace(/\r/g, '').split(/\s+/);
+    var line = '';
+    var y = yStart;
+    var linesCount = 0;
+    ctx.save();
+    ctx.direction = 'rtl';
+    ctx.textAlign = 'right';
+    for (var n = 0; n < words.length; n++) {
+      var testLine = line + (line ? ' ' : '') + words[n];
+      if (ctx.measureText(testLine).width > maxWidth && line !== '') {
+        ctx.fillText(line, xRight, y);
+        line = words[n];
+        y += lineHeight;
+        linesCount++;
+        if (maxLines && linesCount >= maxLines - 1) break;
+      } else {
+        line = testLine;
+      }
+    }
+    if (line) {
+      ctx.fillText(line, xRight, y);
+      y += lineHeight;
+    }
+    ctx.restore();
+    return y;
+  }
+
+  function loadSafeImage(url) {
+    return new Promise(function(resolve) {
+      if (!url) return resolve(null);
+      var img = new Image();
+      img.crossOrigin = 'anonymous';
+      var timer = setTimeout(function() { resolve(null); }, 1500);
+      img.onload = function() { clearTimeout(timer); resolve(img); };
+      img.onerror = function() { clearTimeout(timer); resolve(null); };
+      img.src = url;
+    });
+  }
+
+  /* ═════ رندر «فاکتور دو نسخه‌ای» و «صورت‌حساب همکار» (کد مشترک: استودیوی چاپ برنامه + print.html) ═════
+     وابسته به roundRect و loadSafeImage همان فایل. همهٔ متن‌ها با fillText کشیده می‌شوند (نه HTML). */
+  var PMR_FONT = 'Vazirmatn, Tahoma, Arial, sans-serif';
+  function pmrFont(sz, wt) { return (wt || '400') + ' ' + sz + 'px ' + PMR_FONT; }
+  function pmrFit(ctx, text, maxW, size, weight, minSize) {
+    text = String(text == null ? '' : text); var s = size; ctx.font = pmrFont(s, weight);
+    while (maxW && ctx.measureText(text).width > maxW && s > (minSize || 14)) { s -= 1; ctx.font = pmrFont(s, weight); }
+    if (maxW && ctx.measureText(text).width > maxW) { var t = text; while (t.length > 2 && ctx.measureText(t + '…').width > maxW) t = t.slice(0, -1); text = t + '…'; }
+    return text;
+  }
+  function pmrText(ctx, text, x, y, o) {
+    o = o || {}; ctx.save(); ctx.direction = 'rtl'; ctx.textAlign = o.align || 'right'; ctx.textBaseline = 'alphabetic'; ctx.fillStyle = o.color || '#0f172a';
+    var t = o.maxW ? pmrFit(ctx, text, o.maxW, o.size || 24, o.weight, o.minSize) : (ctx.font = pmrFont(o.size || 24, o.weight), String(text == null ? '' : text));
+    ctx.fillText(t, x, y); ctx.restore();
+  }
+  function pmrLines(ctx, text, maxW, size, weight, maxLines) {
+    ctx.save(); ctx.direction = 'rtl'; ctx.font = pmrFont(size, weight);
+    var words = String(text == null ? '' : text).replace(/\r/g, '').split(/\s+/).filter(Boolean), lines = [], line = '';
+    for (var i = 0; i < words.length; i++) {
+      var test = line ? line + ' ' + words[i] : words[i];
+      if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = words[i]; } else line = test;
+    }
+    if (line) lines.push(line);
+    ctx.restore();
+    if (maxLines && lines.length > maxLines) { lines = lines.slice(0, maxLines); lines[maxLines - 1] = lines[maxLines - 1].replace(/\s*\S*$/, '') + '…'; }
+    return lines;
+  }
+  function pmrDash(ctx, x1, y1, x2, y2, color, w, dash) {
+    ctx.save(); ctx.strokeStyle = color; ctx.lineWidth = w || 2; ctx.setLineDash(dash || [14, 10]); ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); ctx.restore();
+  }
+  function pmrNum(s) {
+    var t = String(s == null ? '' : s).replace(/[۰-۹]/g, function (d) { return '۰۱۲۳۴۵۶۷۸۹'.indexOf(d); }).replace(/[٠-٩]/g, function (d) { return '٠١٢٣٤٥٦٧٨٩'.indexOf(d); }).replace(/[^\d]/g, '');
+    return t ? Number(t) : 0;
+  }
+  function pmrNewCanvas(W, H) {
+    var c = document.createElement('canvas'); c.width = W; c.height = H; var ctx = c.getContext('2d');
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H); return { canvas: c, ctx: ctx };
+  }
+
+  /* ───── یک نسخه (مشتری یا تعمیرگاه) از فاکتور ───── */
+  function pmrInvoicePanel(ctx, d, P, kind, qrImg) {
+    var cust = kind === 'customer', acc = cust ? '#0b5fd1' : '#334155', x = P.x, y = P.y, w = P.w, h = P.h;
+    var R = x + w - 30, L = x + 30, iw = w - 60;
+    roundRect(ctx, x, y, w, h, 18, '#ffffff', true, acc, 3);
+    // نوار سربرگ
+    ctx.save(); roundRect(ctx, x, y, w, 100, 18, acc, false); ctx.fillStyle = acc; ctx.fillRect(x, y + 60, w, 40); ctx.restore();
+    pmrText(ctx, d.brand || 'فاکتور', R, y + 48, { size: 42, weight: '700', color: '#fff', maxW: 560 });
+    pmrText(ctx, d.title || 'فاکتور فروش و خدمات', R, y + 84, { size: 24, color: 'rgba(255,255,255,.9)', maxW: 560 });
+    roundRect(ctx, L, y + 24, 270, 52, 26, 'rgba(255,255,255,.2)', false);
+    pmrText(ctx, cust ? 'نسخه مشتری' : (d.mode === 'DELIVERY_DUAL' ? 'نسخه بایگانی' : 'نسخه تعمیرگاه'), L + 135, y + 61, { size: 28, weight: '700', color: '#fff', align: 'center', maxW: 240 });
+    if (d.code) pmrText(ctx, 'شماره: ' + d.code, x + w / 2, y + 62, { size: 28, weight: '700', color: '#fff', align: 'center', maxW: 360 });
+    var cy = y + 100 + 14;
+
+    // مشخصات
+    var meta = (d.metaLines || []).filter(Boolean).slice(0, 8), qrS = (cust && qrImg) ? 132 : 0;
+    var mRows = Math.ceil(meta.length / 2), mrh = cust ? 40 : 36, usable = iw - (qrS ? qrS + 20 : 0), colW = (usable - 16) / 2;
+    meta.forEach(function (ln, i) {
+      var col = i % 2, row = Math.floor(i / 2), xr = R - col * (colW + 16);
+      pmrText(ctx, ln, xr, cy + row * mrh + 28, { size: cust ? 24 : 22, color: '#1e293b', maxW: colW - 6, minSize: 15 });
+    });
+    if (qrS) { ctx.drawImage(qrImg, L, cy - 4, qrS, qrS); }
+    cy += Math.max(mRows * mrh, qrS - 6) + 10;
+
+    // ارتفاع‌های ثابت پایین
+    var lcdH = d.lcd ? (cust ? 112 : 96) + 12 : 0;
+    var totals = (d.totals || []).slice(0, 6), trh = cust ? 44 : 40, bandH = Math.max(totals.length * trh + 8, d.mode === 'DELIVERY_DUAL' ? 236 : (cust ? 178 : 168));
+    var tableTop = cy, thH = 46, bottom = y + h - 18, by0 = bottom - bandH;
+    var budget = bottom - (bandH + 12) - lcdH - tableTop - thH;
+    var rowsAll = (d.table || []).slice(1).filter(function (r) { return r && r.length; });
+    var baseRh = cust ? 52 : 44, capRh = cust ? 64 : 54, rh = baseRh, maxRows;
+    if (rowsAll.length * capRh <= budget) { rh = capRh; maxRows = rowsAll.length; }
+    else if (rowsAll.length * baseRh <= budget) { rh = Math.min(capRh, Math.floor(budget / rowsAll.length)); maxRows = rowsAll.length; }
+    else { rh = Math.max(30, Math.floor(budget / rowsAll.length)); maxRows = Math.max(1, Math.floor(budget / rh)); }
+    var shown = rowsAll, extra = [];
+    if (rowsAll.length > maxRows) { shown = rowsAll.slice(0, maxRows - 1); extra = rowsAll.slice(maxRows - 1); }
+
+    // جدول
+    var cI = 78, cA = 280, cD = iw - cI - cA, xI = R, xD = R - cI, xA = L + cA;
+    roundRect(ctx, L, tableTop, iw, thH, 8, cust ? '#e0e7ff' : '#e5e7eb', false);
+    var hdr = (d.table && d.table[0]) || ['ردیف', 'شرح کالا / خدمات', 'مبلغ (تومان)'];
+    pmrText(ctx, hdr[0], xI - cI / 2, tableTop + 32, { size: 23, weight: '700', align: 'center', color: '#1e293b' });
+    pmrText(ctx, hdr[1], xD - 10, tableTop + 32, { size: 23, weight: '700', color: '#1e293b' });
+    pmrText(ctx, hdr[2], L + cA / 2, tableTop + 32, { size: 23, weight: '700', align: 'center', color: '#1e293b' });
+    var ry = tableTop + thH;
+    shown.forEach(function (r, i) {
+      if (i % 2 === 1) { ctx.fillStyle = '#f8fafc'; ctx.fillRect(L, ry, iw, rh); }
+      var fs = rh >= 46 ? 25 : (rh >= 38 ? 21 : 18);
+      pmrText(ctx, r[0], xI - cI / 2, ry + rh / 2 + 8, { size: fs, align: 'center', color: '#475569' });
+      pmrText(ctx, r[1], xD - 10, ry + rh / 2 + 8, { size: fs, color: '#0f172a', maxW: cD - 24, minSize: 15 });
+      pmrText(ctx, r[2], L + cA / 2, ry + rh / 2 + 8, { size: fs, weight: '700', align: 'center', color: '#0f172a', maxW: cA - 20 });
+      pmrDash(ctx, L, ry + rh, R, ry + rh, '#e2e8f0', 1.5, [6, 6]);
+      ry += rh;
+    });
+    if (extra.length) {
+      var esum = 0; extra.forEach(function (r) { esum += pmrNum(r[2]); });
+      var fs2 = rh >= 46 ? 25 : (rh >= 38 ? 21 : 18);
+      ctx.fillStyle = '#fef9c3'; ctx.fillRect(L, ry, iw, rh);
+      pmrText(ctx, '…', xI - cI / 2, ry + rh / 2 + 8, { size: fs2, align: 'center', color: '#475569' });
+      pmrText(ctx, 'سایر اقلام (' + extra.length + ' مورد)', xD - 10, ry + rh / 2 + 8, { size: fs2, color: '#0f172a', maxW: cD - 24 });
+      pmrText(ctx, esum.toLocaleString('en-US'), L + cA / 2, ry + rh / 2 + 8, { size: fs2, weight: '700', align: 'center', color: '#0f172a', maxW: cA - 20 });
+      ry += rh;
+    }
+    ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 2; ctx.strokeRect(L, tableTop, iw, ry - tableTop);
+    cy = ry + 12;
+
+    // کادر ال‌سی‌دی
+    if (d.lcd) {
+      var bh = lcdH - 12, warrY = d.lcd.warranty === 'YES', warrN = d.lcd.warranty === 'NO';
+      roundRect(ctx, L, cy, iw, bh, 14, '#fff7e6', true, '#f59e0b', 3);
+      ctx.fillStyle = '#f59e0b'; ctx.fillRect(R - 10, cy + 14, 10, bh - 28);
+      pmrText(ctx, 'مشخصات ال‌سی‌دی تعویض‌شده', R - 26, cy + (cust ? 36 : 32), { size: cust ? 24 : 21, weight: '700', color: '#92400e' });
+      pmrText(ctx, 'کیفیت / نوع ال‌سی‌دی:  ' + (d.lcd.quality || '—'), R - 26, cy + bh - (cust ? 24 : 20), { size: cust ? 34 : 28, weight: '700', color: '#0f172a', maxW: iw - 420, minSize: 18 });
+      var bw = 340, bhh = cust ? 54 : 46, bx = L + 22, by = cy + (bh - bhh) / 2 - (d.lcd.note ? 10 : 0);
+      roundRect(ctx, bx, by, bw, bhh, 27, warrY ? '#16a34a' : (warrN ? '#dc2626' : '#64748b'), false);
+      pmrText(ctx, warrY ? 'گارانتی تعمیر: دارد' : (warrN ? 'گارانتی تعمیر: ندارد' : 'گارانتی: ثبت نشده'), bx + bw / 2, by + bhh / 2 + 10, { size: cust ? 28 : 24, weight: '700', color: '#fff', align: 'center', maxW: bw - 20 });
+      if (d.lcd.note && warrY) pmrText(ctx, d.lcd.note, bx + bw / 2, by + bhh + 28, { size: 20, color: '#78350f', align: 'center', maxW: bw });
+      cy += lcdH;
+    }
+
+    // فضای خالی بین جدول و نوار پایین: توضیحات (متن ثبت‌شده + خطوط نقطه‌چین برای نوشتن)
+    var gap = by0 - cy - 8;
+    if (gap >= 96) {
+      pmrText(ctx, 'توضیحات:', R, cy + 34, { size: 23, weight: '700', color: '#475569' });
+      var ny = cy + 34;
+      if (d.note) { pmrLines(ctx, d.note, iw - 160, 23, '400', 3).forEach(function (ln, i) { pmrText(ctx, ln, R - 130, ny + i * 34, { size: 23, color: '#1e293b' }); }); ny += 34 * Math.min(3, Math.max(1, pmrLines(ctx, d.note, iw - 160, 23, '400', 3).length)); }
+      for (var gy = ny + 18; gy < by0 - 10; gy += 44) pmrDash(ctx, L, gy, R, gy, '#cbd5e1', 2, [3, 6]);
+    }
+    // نوار پایین: جمع‌ها + (مشتری: قانون + جای مهر) | (تعمیرگاه: تأیید تحویل + امضای مشتری)
+    var totW = 560, tx = R - totW;
+    totals.forEach(function (t, i) {
+      var ty = by0 + i * trh;
+      if (t.isFinal) { roundRect(ctx, tx, ty, totW, trh - 4, 10, acc, false); }
+      else { ctx.fillStyle = i % 2 ? '#f8fafc' : '#ffffff'; ctx.fillRect(tx, ty, totW, trh - 4); }
+      pmrText(ctx, t.label, R - 16, ty + trh / 2 + 7, { size: cust ? 24 : 22, weight: t.isFinal ? '700' : '400', color: t.isFinal ? '#fff' : '#334155', maxW: 280, minSize: 15 });
+      pmrText(ctx, t.val, tx + 16, ty + trh / 2 + 8, { size: cust ? 26 : 24, weight: '700', align: 'left', color: t.isFinal ? '#fff' : '#0f172a', maxW: 240, minSize: 15 });
+    });
+    ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 2; ctx.strokeRect(tx, by0, totW, Math.max(totals.length * trh - 4, 0));
+    var restW = tx - L - 24;
+    if (d.mode === 'DELIVERY_DUAL') {
+      var gX = L, gW = restW, aH = 82;
+      roundRect(ctx, gX, by0, gW, aH, 14, '#ecfdf5', true, '#059669', 3);
+      pmrLines(ctx, d.ack || '', gW - 36, 28, '700', 2).forEach(function (ln, i, arr) { pmrText(ctx, ln, gX + gW / 2, by0 + (arr.length > 1 ? 34 : 51) + i * 36, { size: 28, weight: '700', color: '#065f46', align: 'center', maxW: gW - 36, minSize: 18 }); });
+      var bY = by0 + aH + 12, bH2 = bandH - aH - 12;
+      var dBox = function (bx, bw, label) { ctx.save(); ctx.strokeStyle = '#64748b'; ctx.lineWidth = 3; ctx.setLineDash([12, 9]); ctx.strokeRect(bx + 2, bY + 2, bw - 4, bH2 - 4); ctx.restore(); pmrText(ctx, label, bx + bw / 2, bY + bH2 - 14, { size: 22, weight: '700', color: '#475569', align: 'center', maxW: bw - 20 }); };
+      if (cust) {
+        dBox(gX, 300, 'مهر و امضای تعمیرگاه');
+        pmrLines(ctx, d.lawText || '', gW - 300 - 24, 19, '400', Math.max(1, Math.floor(bH2 / 26))).forEach(function (ln, i) { pmrText(ctx, ln, gX + gW, bY + 22 + i * 26, { size: 19, color: '#475569' }); });
+      } else {
+        dBox(gX + 244, gW - 244, 'نام و امضای مشتری');
+        dBox(gX, 230, 'اثر انگشت مشتری');
+      }
+    } else if (cust) {
+      var stW = 330, stH = bandH, stX = L;
+      roundRect(ctx, stX, by0, stW, stH, 14, '#ffffff', false);
+      ctx.save(); ctx.strokeStyle = '#64748b'; ctx.lineWidth = 3; ctx.setLineDash([12, 9]); ctx.strokeRect(stX + 2, by0 + 2, stW - 4, stH - 4); ctx.restore();
+      pmrText(ctx, 'مهر و امضای تعمیرگاه', stX + stW / 2, by0 + stH - 16, { size: 24, weight: '700', color: '#475569', align: 'center', maxW: stW - 24 });
+      var lawW = restW - stW - 24, lawLines = pmrLines(ctx, d.lawText || '', lawW, 21, '400', Math.floor((bandH - 8) / 28));
+      lawLines.forEach(function (ln, i) { pmrText(ctx, ln, tx - 24, by0 + 24 + i * 28, { size: 21, color: '#475569' }); });
+    } else {
+      var ackX = L, ackW = restW;
+      roundRect(ctx, ackX, by0, ackW, bandH - 74, 14, '#ecfdf5', true, '#059669', 3);
+      var ackLines = pmrLines(ctx, d.ack || '', ackW - 40, 30, '700', 2);
+      ackLines.forEach(function (ln, i) { pmrText(ctx, ln, ackX + ackW / 2, by0 + 46 + i * 42, { size: 30, weight: '700', color: '#065f46', align: 'center', maxW: ackW - 36, minSize: 18 }); });
+      var sy = by0 + bandH - 20;
+      pmrText(ctx, 'نام و امضای مشتری:', ackX + ackW - 6, sy, { size: 24, weight: '700', color: '#1e293b' });
+      pmrDash(ctx, ackX + ackW - 250, sy + 6, ackX + 330, sy + 6, '#475569', 2, [3, 5]);
+      pmrText(ctx, 'تاریخ:', ackX + 300, sy, { size: 24, weight: '700', color: '#1e293b' });
+      pmrDash(ctx, ackX + 230, sy + 6, ackX + 6, sy + 6, '#475569', 2, [3, 5]);
+    }
+  }
+
+  async function renderInvoiceDual(data) {
+    var W = 1480, H = 2100, k = pmrNewCanvas(W, H), ctx = k.ctx;
+    var qrImg = null; if (data.qrSrc) { try { qrImg = await loadSafeImage(data.qrSrc); } catch (e) { qrImg = null; } }
+    roundRect(ctx, 22, 22, W - 44, H - 44, 22, '#ffffff', true, '#0f172a', 3);
+    pmrInvoicePanel(ctx, data, { x: 50, y: 44, w: W - 100, h: 1004 }, 'customer', qrImg);
+    // خط برش
+    pmrDash(ctx, 60, 1074, W - 60, 1074, '#94a3b8', 2.5, [16, 10]);
+    ctx.save(); ctx.fillStyle = '#ffffff'; ctx.fillRect(W / 2 - 150, 1056, 300, 36); ctx.restore();
+    pmrText(ctx, '✂  محل برش  ✂', W / 2, 1082, { size: 22, color: '#64748b', align: 'center' });
+    pmrInvoicePanel(ctx, data, { x: 50, y: 1100, w: W - 100, h: 956 }, 'shop', null);
+    return k.canvas;
+  }
+
+  /* ───── صورت‌حساب همکار: جدول درست، چند صفحه‌ای (صفحه‌ها زیر هم در یک canvas بلند؛ هر صفحه ۱۴۸۰×۲۱۰۰) ───── */
+  async function renderStatement(data) {
+    var W = 1480, PH = 2100, M = 52, IW = W - 2 * M, R = W - M, L = M;
+    var cols = ((data.columns && data.columns.length) ? data.columns : ['تاریخ', 'شرح', 'بدهکار', 'بستانکار', 'مانده']).slice(0, 5);
+    var rows = (data.table || []).slice(0, 300);
+    var wDate = 190, wNum = 205, wBal = 215, wDesc = IW - wDate - wNum * 2 - wBal;   // تاریخ | شرح | بدهکار | بستانکار | مانده  (از راست)
+    var colX = [R, R - wDate, R - wDate - wDesc, R - wDate - wDesc - wNum, R - wDate - wDesc - wNum * 2];   // لبهٔ راست هر ستون
+    var colW = [wDate, wDesc, wNum, wNum, wBal];
+    var probe = document.createElement('canvas').getContext('2d');
+    // ارتفاع هر ردیف (شرح بلند تا ۲ خط)
+    var heights = rows.map(function (r) { var ls = pmrLines(probe, (r && r[1]) || '', wDesc - 24, 23, '400', 2); return ls.length > 1 ? 82 : 56; });
+    var top1 = 430, topN = 250, bottomPad = 150, totH = (data.totals || []).length * 50 + 260;
+    var pages = [], cur = [], used = 0, cap = PH - top1 - bottomPad - 60;
+    rows.forEach(function (r, i) {
+      var capN = pages.length ? PH - topN - bottomPad - 60 : cap;
+      if (used + heights[i] > capN && cur.length) { pages.push(cur); cur = []; used = 0; capN = PH - topN - bottomPad - 60; }
+      cur.push(i); used += heights[i];
+    });
+    pages.push(cur);
+    var lastCap = (pages.length > 1 ? PH - topN - bottomPad - 60 : cap);
+    if (used + totH > lastCap) pages.push([]);   // جمع‌ها و مهر در صفحهٔ آخر جا نشد: صفحهٔ جداگانه
+    var n = pages.length, k = pmrNewCanvas(W, PH * n), ctx = k.ctx;
+
+    pages.forEach(function (idxs, pi) {
+      var oy = pi * PH, first = pi === 0, last = pi === n - 1;
+      roundRect(ctx, 22, oy + 22, W - 44, PH - 44, 22, '#ffffff', true, '#0f172a', 3);
+      var y = oy + 52;
+      if (first) {
+        ctx.save(); roundRect(ctx, L, y, IW, 150, 18, '#0b5fd1', false); ctx.restore();
+        pmrText(ctx, data.brand || 'تعمیرگاه', R - 28, y + 64, { size: 50, weight: '700', color: '#fff', maxW: 760 });
+        pmrText(ctx, data.title || 'صورت‌حساب همکار', R - 28, y + 114, { size: 32, color: 'rgba(255,255,255,.92)', maxW: 760 });
+        pmrText(ctx, data.headerSub || '', L + 28, y + 114, { size: 22, color: 'rgba(255,255,255,.85)', align: 'left', maxW: 520 });
+        y += 150 + 22;
+        // مشخصات همکار
+        roundRect(ctx, L, y, IW, 150, 14, '#f1f5f9', true, '#cbd5e1', 2);
+        pmrText(ctx, 'همکار: ' + (data.party || '—'), R - 24, y + 52, { size: 38, weight: '700', color: '#0f172a', maxW: IW - 60 });
+        var ml = (data.metaLines || []).filter(Boolean).slice(0, 4);
+        ml.forEach(function (t, i) { pmrText(ctx, t, R - 24 - (i % 2) * (IW / 2 - 10), y + 100 + Math.floor(i / 2) * 36, { size: 24, color: '#334155', maxW: IW / 2 - 50, minSize: 16 }); });
+        y += 150 + 24;
+      } else {
+        pmrText(ctx, (data.brand || '') + ' — ' + (data.title || 'صورت‌حساب همکار') + ' — ' + (data.party || ''), R - 10, y + 40, { size: 28, weight: '700', color: '#0b5fd1', maxW: IW - 220 });
+        pmrText(ctx, 'ادامه', L + 10, y + 40, { size: 24, color: '#64748b', align: 'left' });
+        y += 70;
+      }
+      if (!idxs.length) { /* صفحهٔ فقط-جمع: بدون سرستون */ } else {
+      // سرستون
+      roundRect(ctx, L, y, IW, 54, 10, '#0f172a', false);
+      for (var c = 0; c < 5; c++) {
+        var cx = colX[c] - colW[c] / 2, isDesc = c === 1;
+        pmrText(ctx, cols[c] || '', isDesc ? colX[c] - 14 : cx, y + 37, { size: 25, weight: '700', color: '#fff', align: isDesc ? 'right' : 'center', maxW: colW[c] - 20 });
+      }
+      y += 54;
+      idxs.forEach(function (ri, j) {
+        var r = rows[ri] || [], rh = heights[ri];
+        if (j % 2 === 1) { ctx.fillStyle = '#f8fafc'; ctx.fillRect(L, y, IW, rh); }
+        pmrText(ctx, r[0] || '', colX[0] - colW[0] / 2, y + rh / 2 + 8, { size: 23, align: 'center', color: '#475569', maxW: colW[0] - 14 });
+        var dl = pmrLines(ctx, r[1] || '', wDesc - 24, 23, '400', 2);
+        dl.forEach(function (ln, q) { pmrText(ctx, ln, colX[1] - 14, y + (dl.length > 1 ? 34 + q * 32 : rh / 2 + 8), { size: 23, color: '#0f172a' }); });
+        pmrText(ctx, r[2] || '', colX[2] - colW[2] / 2, y + rh / 2 + 8, { size: 24, align: 'center', color: r[2] && r[2] !== '-' && r[2] !== '۰' ? '#b91c1c' : '#94a3b8', maxW: colW[2] - 14 });
+        pmrText(ctx, r[3] || '', colX[3] - colW[3] / 2, y + rh / 2 + 8, { size: 24, align: 'center', color: r[3] && r[3] !== '-' && r[3] !== '۰' ? '#047857' : '#94a3b8', maxW: colW[3] - 14 });
+        pmrText(ctx, r[4] || '', colX[4] - colW[4] / 2, y + rh / 2 + 8, { size: 25, weight: '700', align: 'center', color: '#0f172a', maxW: colW[4] - 14 });
+        pmrDash(ctx, L, y + rh, R, y + rh, '#e2e8f0', 1.5, [6, 6]);
+        y += rh;
+      });
+      ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 2; ctx.strokeRect(L, y - idxs.reduce(function (a, ri) { return a + heights[ri]; }, 0) - 54, IW, idxs.reduce(function (a, ri) { return a + heights[ri]; }, 0) + 54);
+      }
+      if (last) {
+        y += 30;
+        var tt = (data.totals || []).slice(0, 5), tw = 640;
+        tt.forEach(function (t, i) {
+          var ty = y + i * 50;
+          if (t.isFinal) roundRect(ctx, R - tw, ty, tw, 46, 10, '#0b5fd1', false); else { ctx.fillStyle = i % 2 ? '#f8fafc' : '#fff'; ctx.fillRect(R - tw, ty, tw, 46); }
+          pmrText(ctx, t.label, R - 18, ty + 33, { size: 26, weight: t.isFinal ? '700' : '400', color: t.isFinal ? '#fff' : '#334155', maxW: 340, minSize: 16 });
+          pmrText(ctx, t.val, R - tw + 18, ty + 34, { size: 28, weight: '700', align: 'left', color: t.isFinal ? '#fff' : '#0f172a', maxW: 250, minSize: 16 });
+        });
+        ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 2; ctx.strokeRect(R - tw, y, tw, tt.length * 50 - 4);
+        if (data.lawText) pmrLines(ctx, data.lawText, IW - tw - 60, 21, '400', 6).forEach(function (ln, i) { pmrText(ctx, ln, R - tw - 28, y + 28 + i * 30, { size: 21, color: '#475569' }); });
+        var sy = oy + PH - 52 - 190;
+        [['مهر و امضای تعمیرگاه', R - 520], ['تأیید همکار', L + 18]].forEach(function (b) {
+          ctx.save(); ctx.strokeStyle = '#64748b'; ctx.lineWidth = 3; ctx.setLineDash([12, 9]); ctx.strokeRect(b[1], sy, 500, 170); ctx.restore();
+          pmrText(ctx, b[0], b[1] + 250, sy + 156, { size: 24, weight: '700', color: '#475569', align: 'center' });
+        });
+      }
+      pmrText(ctx, 'صفحه ' + (pi + 1) + ' از ' + n, W / 2, oy + PH - 30, { size: 22, color: '#64748b', align: 'center' });
+    });
+    return k.canvas;
+  }
+
+  async function renderReceiptToCanvas(data) {
+    if (data && (data.mode === 'INVOICE_DUAL' || data.mode === 'DELIVERY_DUAL')) return renderInvoiceDual(data);
+    if (data && data.mode === 'STATEMENT') return renderStatement(data);
+    var canvas = document.createElement('canvas');
+    var W = 1480, H = 2100;
+    canvas.width = W;
+    canvas.height = H;
+    var ctx = canvas.getContext('2d');
+    ctx.direction = 'rtl'; // پایهٔ راست‌به‌چپ؛ بدون آن ترتیب «قبض | کد پیگیری | تاریخ» در سربرگ برعکس و درهم می‌شد
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, W, H);
+    var fontName = 'Vazirmatn, Tahoma, Arial, sans-serif';
+
+    if (!data || data.mode === 'SINGLE_PAGE') {
+      roundRect(ctx, 36, 36, W - 72, H - 72, 14, '#ffffff', true, '#222', 4);
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 34px ' + fontName;
+      ctx.textAlign = 'center';
+      var headTitle = (data && data.rawLines && data.rawLines[0]) ? data.rawLines[0] : ('صورت‌حساب رسمی' + ((data && data.brand) ? ' — ' + data.brand : ''));
+      ctx.fillText(headTitle, W / 2, 100);
+      ctx.beginPath(); ctx.moveTo(70, 130); ctx.lineTo(W - 70, 130); ctx.strokeStyle = '#333'; ctx.lineWidth = 2; ctx.stroke();
+
+      var y = 185;
+      ctx.font = 'bold 23px ' + fontName;
+      ctx.textAlign = 'right';
+      if (data && data.rawLines) {
+        var maxL = Math.min(data.rawLines.length, 6);
+        for (var i = 1; i < maxL; i++) {
+          ctx.fillText(data.rawLines[i], W - 70, y);
+          y += 45;
+        }
+      }
+      if (data && data.table && data.table.length > 0) {
+        y += 20;
+        var tblW = W - 140;
+        var maxR = Math.min(data.table.length, 24);
+        for (var rIdx = 0; rIdx < maxR; rIdx++) {
+          var row = data.table[rIdx];
+          var cellW = tblW / row.length;
+          ctx.fillStyle = rIdx === 0 ? '#e2e8f0' : '#ffffff';
+          ctx.fillRect(70, y, tblW, 50);
+          ctx.strokeStyle = '#64748b';
+          ctx.strokeRect(70, y, tblW, 50);
+          ctx.fillStyle = '#000';
+          ctx.font = (rIdx === 0 ? 'bold 22px ' : 'bold 20px ') + fontName;
+          ctx.textAlign = 'center';
+          for (var c = 0; c < row.length; c++) {
+            var cx = (W - 70) - (c * cellW) - (cellW / 2);
+            ctx.fillText(row[c], cx, y + 33);
+          }
+          y += 50;
+        }
+      }
+      ctx.fillStyle = '#000';
+      ctx.font = 'bold 22px ' + fontName;
+      ctx.textAlign = 'right';
+      ctx.fillText('امضای مشتری: .........................................', W - 80, H - 100);
+      ctx.textAlign = 'left';
+      ctx.fillText('مهر و امضای ' + ((data && data.brand) || 'مغازه') + ': .........................................', 80, H - 100);
+      return canvas;
+    }
+
+    var cX = 32, cY = 28, cW = W - 64, cH = 1015;
+    roundRect(ctx, cX, cY, cW, cH, 12, '#ffffff', true, '#222222', 3.5);
+
+    ctx.save();
+    ctx.translate(cX + cW / 2, cY + cH / 2);
+    ctx.rotate(-28 * Math.PI / 180);
+    ctx.font = '900 135px Arial, sans-serif';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.038)';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('PERSIA', 0, 0);
+    ctx.restore();
+
+    roundRect(ctx, cX + cW - 155, cY + 18, 135, 42, 6, '#f8fafc', true, '#333', 2);
+    ctx.fillStyle = '#000';
+    ctx.font = 'bold 21px ' + fontName;
+    ctx.textAlign = 'center';
+    ctx.fillText('نسخه مشتری', cX + cW - 87, cY + 46);
+
+    ctx.fillStyle = '#000';
+    ctx.font = '900 32px ' + fontName;
+    ctx.textAlign = 'center';
+    ctx.fillText(data.title, W / 2, cY + 50);
+
+    ctx.font = 'bold 21px ' + fontName;
+    ctx.fillStyle = '#334155';
+    ctx.fillText(data.headerSub || '', W / 2, cY + 86);
+
+    var qrImg = await loadSafeImage(data.qrSrc);
+    var qrX = cX + 22, qrY = cY + 14, qrSize = 92;
+    roundRect(ctx, qrX, qrY, qrSize, qrSize, 6, '#fff', true, '#333', 2);
+    if (qrImg) {
+      ctx.drawImage(qrImg, qrX + 3, qrY + 3, qrSize - 6, qrSize - 6);
+    } else {
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 16px ' + fontName;
+      ctx.textAlign = 'center';
+      ctx.fillText('کد قبض', qrX + qrSize / 2, qrY + 38);
+      ctx.font = 'bold 20px monospace';
+      ctx.fillText(_lastCode, qrX + qrSize / 2, qrY + 68);
+    }
+
+    var curY = cY + 116;
+    ctx.beginPath(); ctx.moveTo(cX + 20, curY); ctx.lineTo(cX + cW - 20, curY);
+    ctx.strokeStyle = '#333'; ctx.lineWidth = 2; ctx.stroke();
+    curY += 34;
+
+    ctx.fillStyle = '#000';
+    ctx.font = 'bold 21px ' + fontName;
+    ctx.textAlign = 'right';
+    for (var mIdx = 0; mIdx < data.metaLines.length; mIdx++) {
+      curY = drawWrappedRTL(ctx, data.metaLines[mIdx], cX + cW - 24, curY, cW - 48, 32, 2);
+    }
+    curY += 6;
+
+    var tX = cX + 22, tW = cW - 44, colSplit = tX + 340, thH = 42;
+    roundRect(ctx, tX, curY, tW, thH, 4, '#e2e8f0', true, '#64748b', 2);
+    ctx.beginPath(); ctx.moveTo(colSplit, curY); ctx.lineTo(colSplit, curY + thH); ctx.strokeStyle = '#64748b'; ctx.stroke();
+    ctx.fillStyle = '#000';
+    ctx.font = 'bold 21px ' + fontName;
+    ctx.textAlign = 'right';
+    ctx.fillText('شرح خدمات / قطعه', tX + tW - 16, curY + 28);
+    ctx.textAlign = 'center';
+    ctx.fillText('مبلغ', tX + 170, curY + 28);
+    curY += thH;
+
+    var maxTRows = Math.min(data.tableRows.length, 5);
+    for (var trI = 0; trI < maxTRows; trI++) {
+      var r = data.tableRows[trI];
+      var rH = 42;
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(tX, curY, tW, rH);
+      ctx.beginPath(); ctx.moveTo(colSplit, curY); ctx.lineTo(colSplit, curY + rH); ctx.stroke();
+      ctx.fillStyle = '#000';
+      ctx.font = 'bold 20px ' + fontName;
+      ctx.textAlign = 'right';
+      ctx.fillText(r.col1 || '', tX + tW - 14, curY + 28);
+      ctx.textAlign = 'center';
+      ctx.fillText(r.col2 || '', tX + 170, curY + 28);
+      curY += rH;
+    }
+
+    curY += 28;
+
+    for (var totI = 0; totI < data.totals.length; totI++) {
+      var tot = data.totals[totI];
+      if (tot.isFinal) {
+        ctx.beginPath(); ctx.moveTo(tX, curY - 18); ctx.lineTo(tX + tW, curY - 18);
+        ctx.strokeStyle = '#333'; ctx.lineWidth = 2; ctx.stroke();
+        curY += 8;
+      }
+      ctx.font = (tot.isFinal ? '900 24px ' : 'bold 21px ') + fontName;
+      ctx.fillStyle = tot.isFinal ? '#b91c1c' : '#0f172a';
+      ctx.textAlign = 'right';
+      ctx.fillText(tot.label, tX + tW - 6, curY);
+      if (tot.val) {
+        ctx.textAlign = 'left';
+        ctx.fillText(tot.val, tX + 6, curY);
+      }
+      curY += 34;
+    }
+
+    if (data.lawText) {
+      var lawY = Math.max(curY + 4, cY + cH - 225);
+      var lawH = (cY + cH - 80) - lawY;
+      if (lawH > 55) {
+        roundRect(ctx, tX, lawY, tW, lawH, 6, '#f8fafc', true, '#cbd5e1', 1.5);
+        ctx.fillStyle = '#1e293b';
+        ctx.font = 'bold 16.5px ' + fontName;
+        drawWrappedRTL(ctx, data.lawText, tX + tW - 12, lawY + 25, tW - 24, 24, 5);
+      }
+    }
+
+    var signY = cY + cH - 26;
+    ctx.fillStyle = '#000';
+    ctx.font = 'bold 20px ' + fontName;
+    ctx.textAlign = 'right';
+    ctx.fillText('امضای مشتری: ....................................', tX + tW - 10, signY);
+    ctx.textAlign = 'left';
+    ctx.fillText('مهر و امضای تعمیرگاه: ....................................', tX + 10, signY);
+
+    var cutY = 1068;
+    ctx.save();
+    ctx.beginPath();
+    ctx.setLineDash([12, 10]);
+    ctx.moveTo(40, cutY);
+    ctx.lineTo(W - 40, cutY);
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(W / 2 - 150, cutY - 16, 300, 32);
+    ctx.fillStyle = '#475569';
+    ctx.font = 'bold 20px ' + fontName;
+    ctx.textAlign = 'center';
+    ctx.fillText('✂ ────── محل برش ────── ✂', W / 2, cutY + 7);
+
+    var sX = 32, sY = 1094, sW = W - 64, sH = 974;
+    roundRect(ctx, sX, sY, sW, sH, 12, '#ffffff', true, '#222222', 3.5);
+
+    var splitX = sX + Math.round(sW * 0.33);
+    ctx.save();
+    ctx.beginPath();
+    ctx.setLineDash([10, 8]);
+    ctx.moveTo(splitX, sY + 10);
+    ctx.lineTo(splitX, sY + sH - 10);
+    ctx.strokeStyle = '#333';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
+
+    var wRight = sX + sW - 22;
+    var wWidth = (sX + sW) - splitX - 44;
+    var wCenter = splitX + ((sX + sW - splitX) / 2);
+
+    roundRect(ctx, sX + sW - 145, sY + 16, 125, 40, 6, '#f1f5f9', true, '#333', 2);
+    ctx.fillStyle = '#000';
+    ctx.font = 'bold 20px ' + fontName;
+    ctx.textAlign = 'center';
+    ctx.fillText('نسخه کارگاه', sX + sW - 82, sY + 42);
+
+    ctx.font = '900 30px ' + fontName;
+    ctx.fillText('پرونده فنی کارگاه', wCenter, sY + 46);
+    ctx.font = 'bold 20px ' + fontName;
+    ctx.fillStyle = '#334155';
+    ctx.fillText(data.shopHeaderSub || '', wCenter, sY + 80);
+
+    var wy = sY + 105;
+    ctx.beginPath(); ctx.moveTo(splitX + 18, wy); ctx.lineTo(sX + sW - 18, wy);
+    ctx.strokeStyle = '#333'; ctx.lineWidth = 2; ctx.stroke();
+    wy += 34;
+
+    ctx.fillStyle = '#000';
+    ctx.font = 'bold 21px ' + fontName;
+    for (var smI = 0; smI < data.shopMetaLines.length; smI++) {
+      wy = drawWrappedRTL(ctx, data.shopMetaLines[smI], wRight, wy, wWidth, 32, 2);
+    }
+    wy += 10;
+
+    var techBoxH = Math.max(200, (sY + sH - 30) - wy);
+    roundRect(ctx, splitX + 20, wy, wWidth, techBoxH, 8, '#f8fafc', true, '#cbd5e1', 2);
+    var ty = wy + 34;
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 20px ' + fontName;
+    for (var stI = 0; stI < data.shopTechLines.length; stI++) {
+      if (ty < wy + techBoxH - 20) {
+        ty = drawWrappedRTL(ctx, '• ' + data.shopTechLines[stI], wRight - 14, ty, wWidth - 28, 33, 3);
+        ty += 4;
+      }
+    }
+
+    var nCenter = sX + ((splitX - sX) / 2);
+    ctx.fillStyle = '#000';
+    ctx.font = '900 24px ' + fontName;
+    ctx.textAlign = 'center';
+    ctx.fillText('📝 یادداشت و گزارش تعمیرکار', nCenter, sY + 52);
+
+    ctx.beginPath(); ctx.moveTo(sX + 18, sY + 75); ctx.lineTo(splitX - 18, sY + 75);
+    ctx.strokeStyle = '#475569'; ctx.lineWidth = 2; ctx.stroke();
+
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 1.5;
+    for (var ly = sY + 135; ly < sY + sH - 110; ly += 55) {
+      ctx.beginPath();
+      ctx.moveTo(sX + 20, ly);
+      ctx.lineTo(splitX - 20, ly);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = '#000';
+    ctx.font = 'bold 19px ' + fontName;
+    ctx.textAlign = 'right';
+    ctx.fillText('امضای تکنسین و تاریخ تحویل:', splitX - 22, sY + sH - 65);
+    ctx.fillText('................................................', splitX - 22, sY + sH - 28);
+
+    return canvas;
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────────────
+
+  function unb64url(s) {
+    s = s.replace(/-/g, '+').replace(/_/g, '/');
+    while (s.length % 4) s += '=';
+    var bin = atob(s), u = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    return u;
+  }
+
+  async function decode(kind, body) {
+    var bytes = unb64url(body);
+    if (kind === 'g') {
+      if (!window.DecompressionStream) throw new Error('no-decompress');
+      var stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+      bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    }
+    return new TextDecoder().decode(bytes);
+  }
+
+  // 🔐 فقط فیلدهای شناخته‌شده و فقط «متن» پذیرفته می‌شود؛ همه چیز با fillText کشیده می‌شود (نه HTML)
+  function S(v, n) { return String(v == null ? '' : v).slice(0, n || 400); }
+  function SA(a, maxItems, n) { return Array.isArray(a) ? a.slice(0, maxItems || 30).map(function (x) { return S(x, n); }) : []; }
+  function sanitize(d) {
+    d = d && typeof d === 'object' ? d : {};
+    var out = {
+      brand: S(d.brand, 60), mode: (d.mode === 'SINGLE_PAGE' || d.mode === 'INVOICE_DUAL' || d.mode === 'DELIVERY_DUAL' || d.mode === 'STATEMENT') ? d.mode : 'SPLIT_A5', code: S(d.code, 60),
+      ack: S(d.ack, 300), note: S(d.note, 600), party: S(d.party, 120), columns: SA(d.columns, 5, 60),
+      lcd: (d.lcd && typeof d.lcd === 'object') ? { quality: S(d.lcd.quality, 120), warranty: S(d.lcd.warranty, 10), note: S(d.lcd.note, 200) } : null,
+      title: S(d.title, 120), headerSub: S(d.headerSub, 300), shopHeaderSub: S(d.shopHeaderSub, 300), lawText: S(d.lawText, 2000),
+      qrSrc: /^https:\/\/[^\s"'<>]{1,500}$/.test(d.qrSrc || '') ? d.qrSrc : '',
+      metaLines: SA(d.metaLines, 12, 400), shopMetaLines: SA(d.shopMetaLines, 12, 400), shopTechLines: SA(d.shopTechLines, 20, 400),
+      rawLines: SA(d.rawLines, 40, 400),
+      table: Array.isArray(d.table) ? d.table.slice(0, 301).map(function (r) { return SA(r, 8, 200); }).filter(function (r) { return r.length > 0; }) : [],
+      tableRows: Array.isArray(d.tableRows) ? d.tableRows.slice(0, 30).map(function (r) { r = r || {}; return { col1: S(r.col1, 200), col2: S(r.col2, 100) }; }) : [],
+      totals: Array.isArray(d.totals) ? d.totals.slice(0, 10).map(function (t) { t = t || {}; return { label: S(t.label, 200), val: S(t.val, 200), isFinal: !!t.isFinal }; }) : []
+    };
+    return out;
+  }
+
+  function printNow() { try { window.print(); } catch (e) {} }
+
+  async function main() {
+    var m = /^#d=([gr])\.([A-Za-z0-9_-]{20,})$/.exec(location.hash || '');
+    if (!m) {
+      var _h = location.hash || '';
+      // کد عیب‌یابی: v6-h0 = هیچ داده‌ای در لینک نرسیده؛ v6-bad = داده رسیده ولی قالبش درست نیست
+      var _code = 'v6-' + (_h.length === 0 ? 'h0' : 'bad' + _h.length + '-' + _h.slice(0, 5).replace(/[^A-Za-z0-9#=._-]/g, '?'));
+      return fail('فاکتوری برای چاپ پیدا نشد. از داخل برنامه دوباره دکمهٔ «چاپ با Chrome» را بزنید.\n(کد: ' + _code + ')');
+    }
+    var data;
+    try { data = sanitize(JSON.parse(await decode(m[1], m[2]))); }
+    catch (e) {
+      return fail(e && e.message === 'no-decompress'
+        ? 'این مرورگر قدیمی است. Chrome را به‌روز کنید و دوباره امتحان کنید.'
+        : 'لینک فاکتور کامل نیست یا خراب است. از داخل برنامه دوباره «کپی لینک» را بزنید.');
+    }
+    _lastCode = data.code || 'Factor';
+    // فونت‌ها قبل از رسم بارگذاری شوند (وگرنه متن با فونت پیش‌فرض کشیده می‌شود)
+    try {
+      await Promise.all([document.fonts.load('bold 34px Vazirmatn', 'فاکتور'), document.fonts.load('23px Vazirmatn', 'فاکتور'), document.fonts.load('900 24px Vazirmatn', 'فاکتور')]);
+    } catch (e) {}
+    var canvas;
+    try { canvas = await renderReceiptToCanvas(data); } catch (e) { console.error('[print] render failed:', e && e.stack || e); return fail('رسم فاکتور ممکن نشد.'); }
+    var PH = 2100, nPages = Math.max(1, Math.round(canvas.height / PH)), blobs = [];
+    for (var pi = 0; pi < nPages; pi++) {
+      var src = canvas;
+      if (nPages > 1) {
+        src = document.createElement('canvas'); src.width = canvas.width; src.height = PH;
+        var sx = src.getContext('2d'); sx.fillStyle = '#ffffff'; sx.fillRect(0, 0, src.width, PH);
+        sx.drawImage(canvas, 0, pi * PH, canvas.width, PH, 0, 0, canvas.width, PH);
+      }
+      var b = await new Promise(function (res) { src.toBlob(res, 'image/png'); });
+      if (!b) return fail('ساخت تصویر فاکتور ممکن نشد.');
+      blobs.push(b);
+    }
+    document.body.className = nPages > 1 ? 'multi' : 'single';
+    var holder = document.getElementById('pages');
+    var imgs = blobs.map(function (b, i) {
+      var box = document.createElement('div'); box.className = 'pg';
+      var im = document.createElement('img'); im.alt = 'فاکتور ' + (i + 1);
+      box.appendChild(im); holder.appendChild(box);
+      return new Promise(function (ok, bad) { im.onload = ok; im.onerror = bad; im.src = URL.createObjectURL(b); });
+    });
+    try { await Promise.all(imgs); } catch (e) { return fail('نمایش فاکتور ممکن نشد.'); }
+    try { await Promise.all([].map.call(holder.querySelectorAll('img'), function (im) { return im.decode ? im.decode() : 0; })); } catch (e) {}
+    msg.style.display = 'none';
+    document.getElementById('wrap').style.display = 'flex';
+    document.getElementById('bar').style.display = 'flex';
+    try { history.replaceState(null, '', location.pathname); } catch (e) {}
+    requestAnimationFrame(function () { requestAnimationFrame(function () { setTimeout(printNow, 1500); }); });
+  }
+
+  document.getElementById('btn-print').onclick = printNow;
+  // ⚠️ history.back() عمداً استفاده نمی‌شود: وقتی لینک در تب جدید پیست شده، «برگشت» برنامهٔ اصلی را ریست می‌کرد
+  document.getElementById('btn-close').onclick = function () {
+    try { window.close(); } catch (e) {}
+    setTimeout(function () { document.getElementById('hint').style.display = 'block'; }, 250);
+  };
+  main();
+})();
+</script>
+</body>
+</html>
